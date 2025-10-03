@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Rezervační systém - Den otevřených dveří (Online)</title>
+  <style>
+    :root{--bg:#f7f7fb;--card:#fff;--accent:#2563eb;--muted:#6b7280}
+    body{font-family:Inter, system-ui, -apple-system, "Segoe UI", Roboto, Arial;margin:18px;background:var(--bg);color:#111}
+    h1{font-size:1.4rem;margin:0 0 10px}
+    .card{background:var(--card);padding:12px;border-radius:10px;box-shadow:0 6px 18px rgba(20,20,50,0.06);margin-bottom:12px}
+    label{display:block;margin-top:8px}
+    select,input,textarea{width:100%;padding:8px;border-radius:8px;border:1px solid #e6e7ee;margin-top:6px}
+    button{padding:8px 12px;border-radius:8px;border:0;background:var(--accent);color:#fff;cursor:pointer}
+    button.secondary{background:var(--muted)}
+    .grid{display:grid;grid-template-columns:1fr 360px;gap:12px}
+    .slots{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+    .slot{padding:8px 10px;border-radius:8px;background:#f1f5f9;border:1px solid #e6eef8;cursor:pointer}
+    .slot.taken{background:#fee2e2;border-color:#fecaca;cursor:not-allowed;text-decoration:line-through}
+    .slot.selected{background:#e0f2fe;border-color:#bae6fd}
+    table{width:100%;border-collapse:collapse}
+    th,td{padding:8px;border-bottom:1px solid #eee;text-align:left}
+    @media(max-width:900px){.grid{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <h1>Rezervační systém — Den otevřených dveří (Online)</h1>
+  <div class="card grid">
+    <div>
+      <div class="card">
+        <label for="location">Lokalita</label>
+        <select id="location"><option value="Mezibori">Meziboří (90 min)</option><option value="Most">Most (60 min)</option></select>
+        <label for="date">Datum</label>
+        <select id="date"><option value="2025-11-11">11.11.2025</option><option value="2025-12-03">3.12.2025</option><option value="2026-01-08">8.1.2026</option></select>
+        <label for="step">Krok startu (min)</label>
+        <select id="step"><option value="15">15</option><option value="30">30</option></select>
+        <div style="margin-top:10px"><button id="loadSlots">Načíst volné termíny</button> <button class="secondary" id="refreshBookings">Obnovit rezervace</button></div>
+        <div id="slotsArea" style="margin-top:12px"></div>
+      </div>
+
+      <div class="card" id="bookPanel" style="display:none">
+        <h3>Rezervovat</h3>
+        <form id="bookForm">
+          <label>Vybraný termín</label>
+          <input id="selInfo" readonly />
+          <label for="name">Jméno</label><input id="name" required />
+          <label for="email">Email (volitelně)</label><input id="email" type="email" />
+          <label for="notes">Poznámka</label><textarea id="notes" rows="2"></textarea>
+          <div style="margin-top:8px"><button type="submit">Potvrdit rezervaci</button> <button type="button" class="secondary" id="cancelSel">Zrušit</button></div>
+        </form>
+      </div>
+    </div>
+
+    <div>
+      <div class="card">
+        <h3>Seznam rezervací</h3>
+        <div id="bookingsList" style="max-height:420px;overflow:auto"></div>
+        <div style="margin-top:8px"><button id="exportCsv">Export CSV</button></div>
+      </div>
+      <div class="card">
+        <h3>Instrukce</h3>
+        <ul>
+          <li>Termíny: <strong>11.11.2025, 3.12.2025, 8.1.2026</strong></li>
+          <li>Časy 8:00–14:00; Meziboří 90 min; Most 60 min; jen 1 rezervace na slot.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+<script>
+const API = ''  // stejné origin jako server; pokud hostujete jinde, nastavte URL, např. 'https://moje-app.example'
+
+function apiGet(path){ return fetch(API + path).then(r=>r.json()); }
+function apiPost(path, body){ return fetch(API + path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}).then(r=>r.json().then(j=>{ if(!r.ok) throw j; return j;})); }
+function apiDelete(path){ return fetch(API + path, {method:'DELETE'}).then(r=>r.json()); }
+
+const locationEl = document.getElementById('location');
+const dateEl = document.getElementById('date');
+const stepEl = document.getElementById('step');
+const slotsArea = document.getElementById('slotsArea');
+const loadSlotsBtn = document.getElementById('loadSlots');
+const bookPanel = document.getElementById('bookPanel');
+const selInfo = document.getElementById('selInfo');
+const bookForm = document.getElementById('bookForm');
+const nameIn = document.getElementById('name');
+const emailIn = document.getElementById('email');
+const notesIn = document.getElementById('notes');
+const cancelSel = document.getElementById('cancelSel');
+const bookingsList = document.getElementById('bookingsList');
+const exportCsvBtn = document.getElementById('exportCsv');
+const refreshBookingsBtn = document.getElementById('refreshBookings');
+
+let selectedSlot = null;
+async function loadSlots(){
+  slotsArea.innerHTML = '<p>Načítám…</p>';
+  try{
+    const res = await apiGet(`/api/slots?date=${dateEl.value}&location=${locationEl.value}&step=${stepEl.value}`);
+    slotsArea.innerHTML = '';
+    const cont = document.createElement('div'); cont.className='slots';
+    res.slots.forEach(s=>{
+      const btn = document.createElement('div');
+      btn.className='slot' + (s.taken ? ' taken' : '');
+      btn.textContent = s.start + ' — ' + s.end;
+      btn.addEventListener('click', ()=>{
+        if(s.taken) { alert('Tento slot je již obsazen.'); return; }
+        selectedSlot = {date: res.date, location: res.location, start: s.start, end: s.end};
+        selInfo.value = `${res.date} | ${res.location} | ${s.start}—${s.end}`;
+        bookPanel.style.display = 'block';
+        window.scrollTo(0,document.body.scrollHeight);
+      });
+      cont.appendChild(btn);
+    });
+    slotsArea.appendChild(cont);
+  }catch(e){ slotsArea.innerHTML = '<p class="muted">Chyba při načítání.</p>'; console.error(e); }
+}
+
+loadSlotsBtn.addEventListener('click', loadSlots);
+dateEl.addEventListener('change', loadSlots);
+locationEl.addEventListener('change', loadSlots);
+stepEl.addEventListener('change', loadSlots);
+
+bookForm.addEventListener('submit', async (ev)=>{
+  ev.preventDefault();
+  if(!selectedSlot) return alert('Vyberte slot');
+  const name = nameIn.value.trim(); if(!name) return alert('Zadejte jméno');
+  try{
+    const booking = await apiPost('/api/bookings', {...selectedSlot, name, email: emailIn.value.trim(), notes: notesIn.value.trim()});
+    alert('Rezervace potvrzena.');
+    selectedSlot = null; bookPanel.style.display='none'; nameIn.value=''; emailIn.value=''; notesIn.value='';
+    await loadSlots(); await loadBookings();
+  }catch(err){
+    if(err && err.error === 'slot_taken') alert('Tento slot už někdo obsadil. Obnovuji...');
+    else alert('Chyba: ' + (err && err.error ? err.error : 'neznámá'));
+    await loadSlots(); await loadBookings();
+  }
+});
+
+cancelSel.addEventListener('click', ()=>{ selectedSlot=null; bookPanel.style.display='none'; selInfo.value=''; });
+
+async function loadBookings(){
+  bookingsList.innerHTML = '<p>Načítám…</p>';
+  try{
+    const rows = await apiGet('/api/bookings');
+    if(rows.length===0){ bookingsList.innerHTML='<p>Žádné rezervace.</p>'; return; }
+    const table = document.createElement('table');
+    table.innerHTML = '<thead><tr><th>Datum</th><th>Lokalita</th><th>Čas</th><th>Jméno</th><th></th></tr></thead>';
+    const tbody = document.createElement('tbody');
+    rows.forEach(r=>{
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td>${r.date}</td><td>${r.location}</td><td>${r.start}—${r.end}</td><td>${r.name}</td><td><button data-id="${r.id}">Zrušit</button></td>`;
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    bookingsList.innerHTML=''; bookingsList.appendChild(table);
+    bookingsList.querySelectorAll('button').forEach(btn=>btn.addEventListener('click', async ()=>{
+      if(!confirm('Opravdu zrušit rezervaci?')) return;
+      const id = btn.getAttribute('data-id');
+      await apiDelete('/api/bookings/' + id);
+      await loadSlots(); await loadBookings();
+    }));
+  }catch(e){ bookingsList.innerHTML='<p>Chyba při načítání rezervací.</p>'; console.error(e); }
+}
+
+exportCsvBtn.addEventListener('click', async ()=>{
+  const rows = await apiGet('/api/bookings');
+  if(!rows || rows.length===0) return alert('Žádné rezervace k exportu.');
+  const header = ['Datum','Lokalita','Start','End','Jmeno','Email','Poznamka','Vytvoreno'];
+  const csvRows = [header.join(';'), ...rows.map(r=>[r.date,r.location,r.start,r.end,r.name,r.email||'',r.notes||'',r.created||''].map(c=>'\"'+String(c).replace(/\"/g,'\"\"')+'\"').join(';'))];
+  const blob = new Blob([csvRows.join('\\n')], {type:'text/csv;charset=utf-8;'});
+  const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'rezervace.csv'; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+});
+
+refreshBookingsBtn.addEventListener('click', loadBookings);
+
+// initial load
+loadSlots();
+loadBookings();
+
+</script>
+</body>
+</html>
